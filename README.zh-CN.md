@@ -2,7 +2,7 @@
 
 # Shortcut Bridge75 QMK 固件（`wireless-3.0`）
 
-本仓库是专用于 **Shortcut Bridge75** 三模机械键盘（主控：Westberry `WB32FQ95` LQFP64 + 无线模块：WCH `CH582F`）的个人维护版 QMK 固件分支。  
+本仓库基于 [`emolitor/qmk_firmware`](https://github.com/emolitor/qmk_firmware) 与 [`emolitor/qmk_userspace_via`](https://github.com/emolitor/qmk_userspace_via)（Bridge75 无线移植、自定义 WB32 GPIO+DMA WS2812 驱动及 VIA 配置）构建，是专用于 **Shortcut Bridge75** 三模机械键盘（主控：Westberry `WB32FQ95` LQFP64 + 无线模块：WCH `CH582F`）的个人维护版 QMK 固件分支。  
 仓库持续跟随上游 [`qmk/qmk_firmware`](https://github.com/qmk/qmk_firmware)（ChibiOS 21.11.5，VIA v13 协议），同时保持 QMK 核心目录零侵入，将全部硬件适配与无线驱动隔离在 `keyboards/shortcut/` 目录内。
 
 ---

@@ -2,7 +2,7 @@
 
 [Project README](../../../readme.md) | [中文说明](../../../README.zh-CN.md) | [Testing Checklist](TESTING.md)
 
-The **Shortcut Bridge75** uses a **Westberry Tech WB32FQ95** MCU in an LQFP64 package (`wb32-dfu` bootloader, `342d:dfa0`), paired with a **WCH CH582F** wireless module over UART (`PA9`/`PA10`) for Bluetooth and 2.4GHz connectivity, an external **SPI Flash** (`SPIDQ`, 8 KB wear-leveling EEPROM backing store), and **WS2812** RGB LEDs on `PB10`.
+The **Shortcut Bridge75** uses a **Westberry Tech WB32FQ95** MCU in an LQFP64 package (`wb32-dfu` bootloader, `342d:dfa0`), paired with a **WCH CH582F** wireless module over UART (`PA9`/`PA10`) for Bluetooth and 2.4GHz connectivity, an external **SPI Flash** (`SPIDQ`, 8 KB wear-leveling EEPROM backing store), and **WS2812** RGB LEDs on `PB10`. This Bridge75 port and its custom WB32 GPIO+DMA WS2812 driver are based on [`emolitor/qmk_firmware`](https://github.com/emolitor/qmk_firmware) and [`emolitor/qmk_userspace_via`](https://github.com/emolitor/qmk_userspace_via).
 
 ## Variants
 

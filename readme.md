@@ -2,7 +2,7 @@ English | [简体中文](README.zh-CN.md)
 
 # Shortcut Bridge75 QMK Firmware (`wireless-3.0`)
 
-A personal QMK firmware fork dedicated exclusively to the **Shortcut Bridge75** tri-mode mechanical keyboard (Westberry `WB32FQ95` LQFP64 MCU + WCH `CH582F` wireless module).  
+A personal QMK firmware fork dedicated exclusively to the **Shortcut Bridge75** tri-mode mechanical keyboard (Westberry `WB32FQ95` LQFP64 MCU + WCH `CH582F` wireless module), built upon [`emolitor/qmk_firmware`](https://github.com/emolitor/qmk_firmware) and [`emolitor/qmk_userspace_via`](https://github.com/emolitor/qmk_userspace_via) (Bridge75 wireless port, custom WB32 GPIO+DMA WS2812 driver, and VIA definitions).  
 This repository tracks upstream [`qmk/qmk_firmware`](https://github.com/qmk/qmk_firmware) (ChibiOS 21.11.5, VIA protocol v13) while keeping QMK core directories unmodified and isolating all hardware-specific support under `keyboards/shortcut/`.
 
 ---
