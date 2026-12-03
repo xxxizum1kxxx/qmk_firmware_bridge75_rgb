@@ -149,9 +149,4 @@ done
 
 ## 7. 待实机验证的 TODO List（严禁未经实机验证删除）
 
-- [x] **`[Verified 2026-12-03]` WB32 睡眠前清除 NVIC 挂起中断的位运算笔误**
-  - **位置**：
-    - `keyboards/shortcut/wireless/lp_sleep.c`（`stop_mode_entry()` 内 `if (NVIC->ISPR[i] & (0x01UL << j))` / `NVIC->ICPR[i] = (0x01UL << j);`）
-    - `keyboards/shortcut/wireless/lpwr_wb32.c`（`wb32_stop_mode()` 内同款循环）
-  - **说明**：原 Westberry SDK 将左移 `<<` 误写为小于号 `<`，导致实际只在 `j >= 2` 时反复操作 bit 0（`WWDG`/`UART3`），从未清除 `EXTI9_5`、`EXTI15_10`、`TIM2`/`TIM3`/`UART1` 等挂起中断位。
-  - **实机验证结果**：已修复为 `(0x01UL << j)` 并刷入 Bridge75 ANSI 实机验证——2.4G 电池模式下 5 分钟超时准时进入 STOP LP4（睡前 `uptime=395836ms`，连续 3 次 15s 间隔探测均保持深睡、无误唤醒/重启，且 `LPWR_UART_WAKEUP_DISABLE` 下 UART 收包不误唤醒），按任意键 EXTI 秒唤醒并软复位回连（唤醒后 `uptime=17506ms`，2.4G VIA 50/50 压测全过）。
+当前无待实机验证项。
