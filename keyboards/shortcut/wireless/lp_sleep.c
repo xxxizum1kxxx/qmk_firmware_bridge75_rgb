@@ -110,14 +110,14 @@ static void lp_exti_init(void) {
 #if DIODE_DIRECTION == ROW2COL
     for (uint8_t i = 0; i < MATRIX_COLS; i++) {
         if (col_pins[i] != NO_PIN) {
-            setPinOutputOpenDrain(col_pins[i]);
-            writePinLow(col_pins[i]);
+            gpio_set_pin_output_open_drain(col_pins[i]);
+            gpio_write_pin_low(col_pins[i]);
         }
     }
 
     for (uint8_t i = 0; i < MATRIX_ROWS; i++) {
         if (row_pins[i] != NO_PIN) {
-            setPinInputHigh(row_pins[i]);
+            gpio_set_pin_input_high(row_pins[i]);
             waitInputPinDelay();
             palEnableLineEvent(row_pins[i], PAL_EVENT_MODE_BOTH_EDGES);
             lp_enable_nvic_for_pad(PAL_PAD(row_pins[i]));
@@ -126,14 +126,14 @@ static void lp_exti_init(void) {
 #elif DIODE_DIRECTION == COL2ROW
     for (uint8_t i = 0; i < MATRIX_ROWS; i++) {
         if (row_pins[i] != NO_PIN) {
-            setPinOutputOpenDrain(row_pins[i]);
-            writePinLow(row_pins[i]);
+            gpio_set_pin_output_open_drain(row_pins[i]);
+            gpio_write_pin_low(row_pins[i]);
         }
     }
 
     for (uint8_t i = 0; i < MATRIX_COLS; i++) {
         if (col_pins[i] != NO_PIN) {
-            setPinInputHigh(col_pins[i]);
+            gpio_set_pin_input_high(col_pins[i]);
             waitInputPinDelay();
             palEnableLineEvent(col_pins[i], PAL_EVENT_MODE_BOTH_EDGES);
             lp_enable_nvic_for_pad(PAL_PAD(col_pins[i]));
@@ -142,7 +142,7 @@ static void lp_exti_init(void) {
 #endif
 
 #ifndef LPWR_UART_WAKEUP_DISABLE
-    setPinInput(UART_RX_PIN);
+    gpio_set_pin_input(UART_RX_PIN);
     waitInputPinDelay();
     palEnableLineEvent(UART_RX_PIN, PAL_EVENT_MODE_BOTH_EDGES);
     lp_enable_nvic_for_pad(PAL_PAD(UART_RX_PIN));
@@ -157,6 +157,9 @@ static void stop_mode_entry(void) {
 
     /* Clear pending interrupts */
     EXTI->PR = 0x7FFFF;
+    // TODO(hardware-verify): Potential typo from Westberry SDK: `(0x01UL < j)`
+    // instead of `(0x01UL << j)`. Kept as-is until hardware sleep testing verifies
+    // whether changing to bit-shift affects WB32 STOP mode wakeup behavior.
     for (uint8_t i = 0; i < 8; i++) {
         for (uint8_t j = 0; j < 32; j++) {
             if (NVIC->ISPR[i] & (0x01UL < j)) {

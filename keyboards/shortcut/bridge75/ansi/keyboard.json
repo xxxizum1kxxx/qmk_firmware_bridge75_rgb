@@ -10,7 +10,6 @@
         "sleep": true,
         "timeout": 60000,
         "default": {
-            "animation": "cycle_left_right",
             "val": 150
         },
         "animations": {

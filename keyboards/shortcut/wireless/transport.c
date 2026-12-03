@@ -4,6 +4,7 @@
 
 #include "quantum.h"
 #include "module.h"
+#include "suspend.h"
 #include "usb_main.h"
 #include "transport.h"
 
@@ -149,6 +150,7 @@ void usb_remote_host(void) {
             //
             // Pause for a while to let things settle...
             wait_ms(USB_SUSPEND_WAKEUP_DELAY);
+            update_matrix_state_after_wakeup();
 #    endif
         }
 #    if !defined(USB_REMOTE_USE_QMK) && USB_POWER_DOWN_DELAY
@@ -157,13 +159,19 @@ void usb_remote_host(void) {
     }
 }
 
-bool process_action_kb(keyrecord_t *record) {
+__attribute__((weak)) bool wireless_pre_process_record_kb(uint16_t keycode, keyrecord_t *record) {
+    return true;
+}
 
-    (void)record;
-    if (get_transport() == TRANSPORT_USB){
+bool pre_process_record_kb(uint16_t keycode, keyrecord_t *record) {
+    if (get_transport() == TRANSPORT_USB) {
         usb_remote_host();
     }
 
-    return true;
+    if (!wireless_pre_process_record_kb(keycode, record)) {
+        return false;
+    }
+
+    return pre_process_record_user(keycode, record);
 }
 #endif
