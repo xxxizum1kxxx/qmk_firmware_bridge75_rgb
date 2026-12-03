@@ -91,6 +91,8 @@
 
 ## 6. 本地验证要求（提交前必做）
 
+实机回归测试清单与历史记录保存在 `keyboards/shortcut/bridge75/TESTING.md`，每次重大上游同步或驱动改动后应按该清单复测并更新记录。
+
 本机无全局 `qmk` / `arm-none-eabi-gcc` 时，使用 `podman` + 官方镜像 `ghcr.io/qmk/qmk_cli` 验证：
 
 ```bash
