@@ -1,42 +1,53 @@
-#  Bridge75
-The Bridge75 is based on a Westberry Tech WB32FQ95 MCU in a LQFP64 package
-and can be programmed with wb32-dfu. The keyboard uses a WCH CH582F chip
-running a proprietary firmware to provide wireless connectivity.
+# Bridge75
 
+[Project README](../../../readme.md) | [中文说明](../../../README.zh-CN.md) | [Testing Checklist](TESTING.md)
 
-## Differences from the original firmware
-It is desired to maintain the behaviour of the existing user experience while
-updating the firmware. However there are a few changes that have been made as
-necessary to simplify the implementation or to avoid redundant features which
-are support by QMK.
+The **Shortcut Bridge75** uses a **Westberry Tech WB32FQ95** MCU in an LQFP64 package (`wb32-dfu` bootloader, `342d:dfa0`), paired with a **WCH CH582F** wireless module over UART (`PA9`/`PA10`) for Bluetooth and 2.4GHz connectivity, an external **SPI Flash** (`SPIDQ`, 8 KB wear-leveling EEPROM backing store), and **WS2812** RGB LEDs on `PB10`.
 
-* The battery indicator is always shown when FN is pressed.
-* The option to disable RGB was removed as it is redundant. Turn down the RGB
-brigtness to zero if this is desired.
-* When in MAC mode the keyboard HUD is BlUE, when in WIN[default] mode the
-keyboard HUD is YELLOW.
-* This firmware has a deep sleep fix which restarts the keyboard when it comes
-out of sleep.
+## Variants
 
+| Target | Name | USB VID:PID | LED Count | RGB Animations | Keymaps |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `shortcut/bridge75/ansi` | Bridge75 ANSI | `0xFFFE:0x003E` | 81 | 17 RGB Matrix effects | `default`, `via` |
+| `shortcut/bridge75/ansi_norgb` | Bridge75 NoRGB | `0xFFFE:0x003E` | 6 (indicators only) | None | `default`, `via` |
+| `shortcut/bridge75/iso` | Bridge75 ISO | `0xFFFE:0x0094` | 83 | 17 RGB Matrix effects | `default`, `via` |
 
-## Flashing a new firmware
-Hold ESCAPE [0,0] to enter bootloader mode while inserting the USB cable into
-the keyboard. Then run the following to flash the firmware.
-```shell
-qmk flash -kb shortcut/bridge75/ansi -km default
+## Custom Implementation & Behavioral Notes
+
+* **WS2812 GPIO+DMA Driver (`ws2812_custom.c`)**: Uses a non-circular, double-buffered sequential block DMA transfer (`WS2812_DRIVER = custom`, block size `504`, `389 ns` per phase at 72 MHz, `5 ms` safety timeout) driving `PB10` via GPIO `BSRR`. This replaces both PWM+DMA (which leaks stale CCR pulses across chunk boundaries on WB32) and bitbang (which blocks wireless UART interrupts).
+* **RGB Toggle & HUD Indicators**:
+  * RGB Matrix can be toggled with `FN + Z` (`RM_TOGG`) or dimmed with `FN + .` (`RM_VALD`).
+  * Holding `FN` highlights mapped layer keys in **orange** (`RGB_ADJ_ORANGE`) in WIN mode and **blue** (`RGB_ADJ_BLUE`) in MAC mode.
+  * While holding `FN`, `ESC` displays charging status (white) or battery level (green >90%, blue >50%, yellow >10%, red 1–10%).
+  * CapsLock lights solid white when active; active wireless keys (`1`/`2`/`3`/`4`) fast-blink white during pairing, slow-blink white when reconnecting, and stay solid white when connected.
+* **Wireless & VIA Protocol**:
+  * Bluetooth devices advertise as `Bridge75 BT1`, `Bridge75 BT2`, and `Bridge75 BT3` (`MD_BT_NAME = "Bridge75 BT$"`).
+  * RAW HID (VIA v13) uses QMK's native `host_driver_t.send_raw_hid` (`md_raw.c`) over both wired USB and the 2.4GHz dongle (`05ac:024f`), with CH582F `MD_SND_CMD_RAW` (`0x91`) no-ACK handling in `../wireless/module.c`.
+  * `wireless_send_nkro()` handles >6-key rollover in wireless mode to prevent stuck or duplicate keypresses.
+* **Power Management & Deep Sleep**:
+  * Wired USB mode disables RGB and cuts `LED_POWER_EN_PIN` after ~2.6 minutes of inactivity (`USB_RGB_TIMEOUT_MS`), waking on the next keypress.
+  * Wireless mode enters STOP LP4 deep sleep after 5 minutes (`LPWR_TIMEOUT = 300000`) and resets on wake (`WB32_WAKE_RESET_HACK`). `bootmagic_scan()` checks `PWR->GPREG0 == 0x5AA5` so deep-sleep wakes skip the bootmagic delay and reboot directly into the active session.
+  * `FN + \` (`USBSLP`) toggles sleep-inhibit mode (persisted in EEPROM).
+
+## Building & Linting
+
+```bash
+# Strict lint (using Podman + ghcr.io/qmk/qmk_cli)
+podman run --rm -v "$(pwd):/qmk_firmware:Z" -w /qmk_firmware ghcr.io/qmk/qmk_cli \
+  bash -c "git config --global --add safe.directory '*' && qmk lint -kb shortcut/bridge75/ansi -km default --strict"
+
+# Compile default or bundled via keymap
+qmk compile -kb shortcut/bridge75/ansi -km default
+qmk compile -kb shortcut/bridge75/ansi -km via
 ```
 
+## Flashing & VIA
 
-## How are the LEDs wired?
-The LEDs are WS2812 the first of which is wired to PB10 and uses the bitbang
-driver.
-
-
-## Reference Material
-The following shouldn't be upstreamed but I've included documentation relevant
-for porting in the repo to have everything in a single place.
-* [WB32FQ95 Data Sheet](../../../em-documentation/EN_DS1104041_WB32FQ95xC_V01.pdf)
-* [WB32FQ95 Reference Manual](../../../em-documentation/EN_RM2905025_WB32FQ95xx_V01.pdf)
-* [WCH CH582F Data Sheet](../../../em-documentation/CH583DS1.PDF)
-* [Puya P25D80SH Data Sheet](../../../em-documentation/PUYA-P25Q80H-SSH-IT_C194872.pdf)
-* [TP4056 Data Sheet](../../../em-documentation/TP4056.pdf)
+1. Completely power off / unplug the keyboard, hold `ESC` (`[0,0]`), and plug in the USB cable to enter `wb32-dfu` (`342d:dfa0`).
+2. Flash the compiled firmware:
+   ```bash
+   qmk flash -kb shortcut/bridge75/ansi -km via
+   ```
+3. To configure via [VIA](https://usevia.app), enable **Show Design tab** in VIA Settings and load:
+   * ANSI: [`ansi/keymaps/via/shortcut_bridge75_ansi_via.json`](ansi/keymaps/via/shortcut_bridge75_ansi_via.json)
+   * ISO: [`iso/keymaps/via/shortcut_bridge75_iso_via.json`](iso/keymaps/via/shortcut_bridge75_iso_via.json)

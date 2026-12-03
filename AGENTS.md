@@ -28,6 +28,7 @@
 - `keyboards/shortcut/bridge75/` — Bridge75 硬件配置、自定义 RGB 驱动、键位（`default` 与内置 `via`）
 - `keyboards/shortcut/wireless/` — CH582F 无线通信、电源管理、低功耗休眠、原生 RAW HID 传输
 - `.github/workflows/em-build.yml` — Bridge75 固件 CI/Release 工作流
+- `readme.md`、`README.zh-CN.md` — 本仓库 GitHub 首页说明文档（后续 `git merge upstream/master` 若与上游 `readme.md` 冲突，以本分支为准保留）
 - `AGENTS.md` — 本规范文档
 
 **核心区禁止直接修改**：
