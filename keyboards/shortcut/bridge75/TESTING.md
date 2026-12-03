@@ -49,6 +49,10 @@
 | **T14** | Macro 宏缓冲区查询与前 16 字节写入/读回/还原闭环（`0x0C`~`0x0F`） | 槽位与容量 > 0，写入读回逐字节匹配并完整还原 | **PASS**：`count=16, buf_size=3335B, write_match=True, restored=True` |
 | **T15** | 连续高频发送 100 次 VIA RAW HID 请求（并发压力测试） | 成功率 100/100，平均 RTT < 10ms，验证 `ws2812_custom.c` DMA 不阻塞 USB | **PASS**：`ok=100/100`，RTT `min=1.85ms / avg=1.98ms / max=2.07ms` |
 | **T16** | 审计 VIA JSON 与固件 `info.json` / 灯效枚举一致性 | 12 项 `customKeycodes` 与 17 项启用灯效编号 100% 对齐 | **PASS**：`e7416dadb9` 修复后复测 12 项 `customKeycodes` 与 17 项灯效编号 100% 对齐 |
+| **T17** | 切换 `FN + 1`（BT1）后检查 USB 断开（`usb_power_disconnect()`） | USB 设备 `fffe:003e` 干净断开，无残留报错 | **PASS**：`lsusb` 中 `fffe:003e` 立即消失，无残留异常 |
+| **T18** | 长按 `FN + 1` 3 秒后通过 `bluetoothctl` 扫描、配对、信任并连接（验证 `MD_BT_NAME = "Bridge75 BT$"` 怪癖） | 搜到名称为 `Bridge75 BT1` 的 BLE 设备，配对绑定连接成功且 `WakeAllowed: yes` | **PASS**：扫描并配对连接 `DC:56:10:C4:09:73 (Bridge75 BT1)`：`Paired/Bonded/Trusted/Connected/WakeAllowed` 全 `yes` |
+| **T19** | 检查蓝牙 GATT 服务、电池电量上报与 Linux HID 输入设备注册 | 暴露 `HID (0x1812)` 与 `Battery Service (0x180f)`，电量可读且内核注册蓝牙键盘/鼠标输入节点 | **PASS**：`Battery Percentage: 94% (0x5e)`；注册 `Bridge75 BT1 Keyboard (input51)` / `Mouse (input52)` / `System Multi Axis (input53)` 与 `/dev/hidraw0` |
+| **T20** | 检查 2.4G 接收器（`05ac:024f`）HID 接口与权限 | 识别出 `Usage Page 0xFF60 / Usage 0x61 / 32B` 无线 VIA RAW HID 节点且具备 `uaccess` 读写权限 | **PASS**：已识别 `/dev/hidraw6`（`UP=0xFF60, U=0x61, 32B, crw-rw----+`），待切 `FN + 4` 后可直接跑 2.4G 无线 VIA 读写压测 |
 
 ---
 
@@ -59,8 +63,8 @@
 | **M01** | 按 `FN + X` 切到纯色模式（`SOLID_COLOR`），依次按 `FN + V/B`（色相）、`FN + N/M`（饱和度）、`FN + ,/.`（亮度）、`FN + Z`（开关灯）并肉眼观察全盘 82 颗灯珠 | 颜色/饱和度/亮度/开关均与速查表一一对应；全盘灯光均匀流畅，无全白、无闪烁、无个别灯珠错色 | |
 | **M02** | 按 `CapsLock` 看白灯；按住 `FN` 看功能层提示灯及 `ESC` 键灯色；按 `FN + Win` 切 MAC 再按住 `FN` 观察，最后切回 WIN | `CapsLock` 开启时亮纯白灯；按住 `FN` 时 WIN 层已映射键亮橘色、MAC 层亮蓝色；`ESC` 键充电时亮白灯，未充电时按电量亮绿/蓝/黄/红 | |
 | **M03** | 用 Chrome 打开 `https://usevia.app` → Settings 开 `Show Design tab` → 加载 `ansi/keymaps/via/shortcut_bridge75_ansi_via.json`，检查 `FN` 层自定义键是否准确显示 `USB / BT 1~3 / 2.4G / USBSLP`，随便改一个键后**拔线重插** | VIA 界面所有自定义键名称与 17 种灯效名称均正确对齐；拔插 USB 后改过的键位依然保留（验证跨断电 SPI Flash 持久化） | |
-| **M04** | 切到 **2.4G 模式（`FN + 4`）**，在 VIA 中连接测试读取/改键（验证原生 `wireless_send_raw_hid`） | 2.4G 无线模式下 VIA 能正常连接、读取键位并修改生效，无卡死/超时 | |
-| **M05** | 拔掉 USB 线、打开 CapsLock 下无线电源开关：短按 `FN + 1`，再**长按 `FN + 1` 满 3 秒** | `1` 键白灯由慢闪变为快闪，电脑蓝牙搜到 `Bridge75 BT1`，配对后能正常打字且显示电量 | |
+| **M04** | 切到 **2.4G 模式（`FN + 4`）**，通知运行 2.4G 无线 VIA 脚本（`/dev/hidraw6`）或在 VIA 中测试改键（验证原生 `wireless_send_raw_hid`） | 2.4G 无线模式下 VIA 能正常连接、读取键位并修改生效，无卡死/超时 | |
+| **M05** | 蓝牙 BT1 已完成自动化配对与电量检测（见 T17–T19）；请实测蓝牙模式下正常打字、切换回 USB/2.4G 再切回 `FN + 1` 回连（可选再测 `FN + 2/3`） | 蓝牙打字无延迟/断连，切换模式后再按 `FN + 1` 能自动快速回连，1 键白灯由慢闪变常亮 | |
 | **M06** | 在蓝牙或 2.4G 模式下：用 VIA 录一段 **20+ 字符长宏** 连续触发 3 次；同时按下 7 个以上字母键测试无线 NKRO | 长宏完整输出无丢字（验证 `wireless-3.0` 修复）；7+ 键同时按/松开无粘键、无重复连发 | |
 | **M07** | 插回 USB 线（确保 `USBSLP` 关闭），不碰键盘静置约 **2.6 分钟**；亮灯后按一次 `FN + \` 再静置 3 分钟（最后可再按一次恢复默认） | 默认静置约 2.6 分钟 RGB 自动熄灭，按任意键立刻亮灯；开启 `USBSLP` 后超过 3 分钟不熄灯 | |
 | **M08** | USB 模式下让电脑进入睡眠（Suspend），待睡眠稳定后按键盘任意字母键（如 `A`）唤醒主机 | 主机正常被唤醒，且唤醒时按的那一下 `A` **不会**在锁屏密码框里打出幽灵字符（验证 `pre_process_record_kb` + QMK `#23389`） | |
