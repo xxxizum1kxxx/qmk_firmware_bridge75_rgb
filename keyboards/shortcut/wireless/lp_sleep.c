@@ -157,13 +157,10 @@ static void stop_mode_entry(void) {
 
     /* Clear pending interrupts */
     EXTI->PR = 0x7FFFF;
-    // TODO(hardware-verify): Potential typo from Westberry SDK: `(0x01UL < j)`
-    // instead of `(0x01UL << j)`. Kept as-is until hardware sleep testing verifies
-    // whether changing to bit-shift affects WB32 STOP mode wakeup behavior.
     for (uint8_t i = 0; i < 8; i++) {
         for (uint8_t j = 0; j < 32; j++) {
-            if (NVIC->ISPR[i] & (0x01UL < j)) {
-                NVIC->ICPR[i] = (0x01UL < j);
+            if (NVIC->ISPR[i] & (0x01UL << j)) {
+                NVIC->ICPR[i] = (0x01UL << j);
             }
         }
     }

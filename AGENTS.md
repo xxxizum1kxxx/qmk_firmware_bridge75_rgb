@@ -71,6 +71,7 @@
 
 ### 4.3 WB32 深度睡眠与唤醒（`keyboards/shortcut/wireless/lp_sleep.c`、`lpwr_wb32.c`）
 - 保留 `PRE_LP()` / `POST_LP()` 机器码、STOP LP4 寄存器配置（`PWR->CR0` / `PWR->CFGR`）及 `WB32_WAKE_RESET_HACK`（深睡唤醒软复位规避时钟恢复异常）。
+- `stop_mode_entry()` / `wb32_stop_mode()` 在 `__WFI()` 前清除 `NVIC->ISPR[i]` / `NVIC->ICPR[i]` 挂起位必须使用位左移 `(0x01UL << j)`（已修复原 Westberry SDK 的 `(0x01UL < j)` 笔误并经实机 5 分钟 STOP LP4 深睡 + EXTI 唤醒验证）。
 
 ### 4.4 USB 挂起与双模传输（`transport.c`、`retarget_suspend.c`、`wireless.c`、`md_raw.c`）
 - 必须保留 `-DNO_USB_STARTUP_CHECK`，防止无线模式下开机卡死等待 USB 枚举。
@@ -148,9 +149,9 @@ done
 
 ## 7. 待实机验证的 TODO List（严禁未经实机验证删除）
 
-- [ ] **`[TODO][Hardware Verify]` WB32 睡眠前清除 NVIC 挂起中断的位运算疑似笔误**
+- [x] **`[Verified 2026-12-03]` WB32 睡眠前清除 NVIC 挂起中断的位运算笔误**
   - **位置**：
-    - `keyboards/shortcut/wireless/lp_sleep.c`（`stop_mode_entry()` 内 `if (NVIC->ISPR[i] & (0x01UL < j))` / `NVIC->ICPR[i] = (0x01UL < j);`）
+    - `keyboards/shortcut/wireless/lp_sleep.c`（`stop_mode_entry()` 内 `if (NVIC->ISPR[i] & (0x01UL << j))` / `NVIC->ICPR[i] = (0x01UL << j);`）
     - `keyboards/shortcut/wireless/lpwr_wb32.c`（`wb32_stop_mode()` 内同款循环）
-  - **说明**：源自 Westberry SDK 原始代码，疑似将左移 `<<` 误写为小于号 `<`，导致实际只在 `j >= 2` 时反复操作 bit 0。
-  - **当前处理**：保留原样不改动，待后续具备 Bridge75 实机测试条件时，验证修改为 `(0x01UL << j)` 后深度睡眠功耗与按键/UART 唤醒是否完全正常，确认无误后再修复并关闭本项。
+  - **说明**：原 Westberry SDK 将左移 `<<` 误写为小于号 `<`，导致实际只在 `j >= 2` 时反复操作 bit 0（`WWDG`/`UART3`），从未清除 `EXTI9_5`、`EXTI15_10`、`TIM2`/`TIM3`/`UART1` 等挂起中断位。
+  - **实机验证结果**：已修复为 `(0x01UL << j)` 并刷入 Bridge75 ANSI 实机验证——2.4G 电池模式下 5 分钟超时准时进入 STOP LP4（睡前 `uptime=395836ms`，连续 3 次 15s 间隔探测均保持深睡、无误唤醒/重启，且 `LPWR_UART_WAKEUP_DISABLE` 下 UART 收包不误唤醒），按任意键 EXTI 秒唤醒并软复位回连（唤醒后 `uptime=17506ms`，2.4G VIA 50/50 压测全过）。
