@@ -72,6 +72,7 @@
 - 必须保留 `-DNO_USB_STARTUP_CHECK`，防止无线模式下开机卡死等待 USB 枚举。
 - `transport.c` 通过 `pre_process_record_kb()`（而非已移除的 `process_action_kb`）触发 `usb_remote_host()`，并在 `USB_SUSPEND_WAKEUP_DELAY` 后调用 `update_matrix_state_after_wakeup()` 兼容 QMK `#23389` 唤醒防误触。
 - 无线 RAW HID（VIA）通过 QMK 原生 `host_driver_t.send_raw_hid` 实现，**禁止**再使用硬编码行号的 `md_raw.h` 宏劫持。
+- **CH582F `MD_SND_CMD_RAW`（`0x91`）无 UART ACK 怪癖（`module.c`）**：CH582F 不会对 `MD_SND_CMD_RAW` 返回 `61 0D 0A` ACK，`md_send_pkt()` 必须对 `MD_SND_CMD_RAW` 返回 `false` 以立即出队，且 `smsg_retry` 只能在 `smsg_state_replied`（成功出队）或达到上限时清零，禁止在 `smsg_state_busy` 超时分支清零，否则 2.4G VIA 第一帧就会无限 10ms 重发并卡死无线队列。
 
 ---
 
@@ -89,9 +90,9 @@
 
 ---
 
-## 6. 本地验证要求（提交前必做）
+## 6. 本地验证要求与三模交互式实机测试流程
 
-实机回归测试清单与历史记录保存在 `keyboards/shortcut/bridge75/TESTING.md`，每次重大上游同步或驱动改动后应按该清单复测并更新记录。
+### 6.1 编译与 Lint（提交前必做）
 
 本机无全局 `qmk` / `arm-none-eabi-gcc` 时，使用 `podman` + 官方镜像 `ghcr.io/qmk/qmk_cli` 验证：
 
@@ -110,6 +111,34 @@ for kb in shortcut/bridge75/ansi shortcut/bridge75/ansi_norgb shortcut/bridge75/
   done
 done
 ```
+
+### 6.2 交互式三模实机回归测试流程（USB / 蓝牙 BT1 / 2.4G）
+
+实机回归测试清单与历史记录保存在 `keyboards/shortcut/bridge75/TESTING.md`。当用户通知「开始测试」时，AI 必须严格在**单次连续对话回合（不中断回合）**内按以下状态机交互流程执行——**先探测并测完当前状态 → 输出简要结果并调用交互提问工具（`ask_question`）提示用户切换下一个状态 → 用户确认后在同一回合内继续测下一个状态 → 直至测完全部 3 种状态再结束回合**，严禁靠结束文本回复来等用户手动再发下一条消息：
+
+1. **阶段 0 — 自动探测当前状态**
+   - 通过 `lsusb`、`/sys/class/hidraw/*`、`bluetoothctl info` 自动判断键盘当前处于哪种模式（**USB** `fffe:003e` / **蓝牙 BT1** `Bridge75 BT1` / **2.4G** `05ac:024f` / **DFU** `342d:dfa0`）。
+   - 若处于 DFU 模式，先完成刷机与自动重启再开始测；否则直接从**当前已连接的模式**开始第一轮测试，避免多余切换。
+2. **三模自动化必测用例（每项写测试必须「先备份 → 写入 → 读回校验 → 还原 → 再读回」无损闭环）**
+   - **状态 A — USB 有线模式（`FN + ~`）**：
+     - `T01–T04`：USB 身份描述符（`fffe:003e`）、`Remote Wakeup (0xa0)`、3 个 HID 接口含 RAW HID（`UP=0xFF60, U=0x61`）、`uaccess` 读写权限与 LED 节点绑定。
+     - `T05–T10`：VIA v13 握手（`0x000D`）、Uptime 两次间隔 250ms 递增、`#25414` 矩阵窃听返回全 0、版本查询、4 层动态键位、FN 层 20 个关键键码（`RM_*` / 无线 / 切层 / `USBSLP` / `EE_CLR`）全量回读核对。
+     - `T11–T15`：SPI Flash Wear-Leveling EEPROM 动态改键闭环；RGB Matrix Channel 3 协议读写与无损还原（注意先启用灯效再改 HSV，还原时先恢复 HSV 再关灯效）；Macro 缓冲区读写闭环；100 次高频 RAW HID + RGB DMA 并发压测（0 丢包、平均 RTT < 10ms）。
+     - `T16`：审计 `ansi` & `iso` VIA JSON 与 `info.json`（12 项 `customKeycodes` 与 17 项 RGB 灯效编号）100% 一致。
+   - **状态 B — 蓝牙无线模式（`FN + 1` / BT1）**：
+     - `T17`：确认 USB（`fffe:003e`）已干净断开（`usb_power_disconnect()`）。
+     - `T18`：若尚未配对 `Bridge75 BT1`，在当前回合内通过 `ask_question` 提示用户**长按 `FN + 1` 满 3 秒至白灯快闪**并确认，再由 AI 通过 `bluetoothctl` 自动扫描、配对、信任并连接（验证 `MD_BT_NAME = "Bridge75 BT$"`）；若已配对则直接校验 `Paired / Bonded / Trusted / Connected / WakeAllowed` 均为 `yes`。
+     - `T19`：读取 BLE `Battery Service (0x180f)` 电量百分比，确认 `HID (0x1812)` 注册 `Bridge75 BT1 Keyboard / Mouse / System Multi Axis` 及对应 `hidraw`。
+   - **状态 C — 2.4G 无线模式（`FN + 4`）**：
+     - `T20`：确认 USB（`fffe:003e`）与蓝牙 BT1 已断开；定位 2.4G 接收器（`05ac:024f`）的 32B VIA RAW HID 节点（`UP=0xFF60, U=0x61, 0x95 0x20`）及 `uaccess` 权限。
+     - `T21`：2.4G 无线 VIA v13 握手（`0x01` → `0x000D`）。
+     - `T22`：2.4G 无线 Uptime 间隔 250ms 两次读取递增（验证非重发旧包）、4 层键位及关键键码（`RM_TOGG` / `BT_2_4G` / `USBSLP`）回读核对。
+     - `T23`：2.4G 无线 SPI Flash EEPROM 动态改键无损闭环。
+     - `T24`：2.4G 无线 50 次高频 VIA 并发压测（0 丢包、0 超时、校验响应命令字节匹配，确认无 `MD_SND_CMD_RAW` 重发死锁）。
+3. **单回合推进、异常处理与收尾**
+   - **用 `ask_question` 逐态推进（不中断回合）**：每测完一个状态，立即向用户输出本状态简要结果，并**直接调用 `ask_question` 工具**提示用户切换到下一个未测状态（提供如「已按 `FN + 4` 切到 2.4G，继续测试」/「暂停并结束本轮测试」选项）；用户点选后在同一回合内立刻继续探测并测试下一状态，直至 USB / 蓝牙 BT1 / 2.4G 全部测完。
+   - **失败即停**：任一状态出现 `FAIL` 立即中止推进、分析定位根因并汇报，待修复并重刷后再重新执行三模测试。
+   - **文档落盘**：全部 3 种状态在单回合内通过后，统一更新 `keyboards/shortcut/bridge75/TESTING.md` 的测试基线与实测结果表，然后结束回合并提示用户对照表二完成剩余物理手动项（M01–M10）。
 
 ---
 
