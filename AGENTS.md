@@ -11,7 +11,10 @@
   - `shortcut/bridge75/ansi_norgb`
   - `shortcut/bridge75/iso`
 - **唯一主分支**：`wireless-3.0`（同时为 GitHub 默认分支）。
-- **上游同步远程**：`upstream` → `https://github.com/qmk/qmk_firmware.git`（`master` 分支）。
+- **私有 Fork 隔离原则（严禁打扰任何上游）**：
+  - 本仓库仅供个人维护与实验，**严格禁止**向任何上游仓库（`qmk/qmk_firmware`、`emolitor/qmk_firmware`、`emolitor/qmk_userspace_via`、`qmk/ChibiOS*` 等）执行 `git push`、发起 Pull Request、提交 Issue 或任何外部互动。
+  - `upstream` 远程（`https://github.com/qmk/qmk_firmware.git`）**仅限只读 `git fetch`**（且本地应禁用其 push URL：`git remote set-url --push upstream DISABLED`）。
+  - 所有推送、CI 构建与 Release 均**仅限**在本仓库 `origin`（`https://github.com/xxxizum1kxxx/qmk_firmware_bridge75_rgb.git`）内完成。
 - **同步策略**：
   - 始终使用 **`git merge upstream/master`** 同步上游 QMK 改进，**禁止**对 `wireless-3.0` 执行 `rebase` 或 force-push。
   - **禁止重新引入**已清理的非 Bridge75 自定义键盘目录（如原 fork 中的 `keyboards/neo/*_trimode`、`keyboards/neo/wireless`、`keyboards/qwertykeys/qk65v2classic`）。
