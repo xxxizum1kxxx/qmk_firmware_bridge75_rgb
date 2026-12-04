@@ -17,9 +17,15 @@ The **Shortcut Bridge75** uses a **Westberry Tech WB32FQ95** MCU in an LQFP64 pa
 * **WS2812 GPIO+DMA Driver (`ws2812_custom.c`)**: Uses a non-circular, double-buffered sequential block DMA transfer (`WS2812_DRIVER = custom`, block size `504`, `389 ns` per phase at 72 MHz, `5 ms` safety timeout) driving `PB10` via GPIO `BSRR`. This replaces both PWM+DMA (which leaks stale CCR pulses across chunk boundaries on WB32) and bitbang (which blocks wireless UART interrupts).
 * **RGB Toggle & HUD Indicators**:
   * RGB Matrix can be toggled with `FN + Z` (`RM_TOGG`) or dimmed with `FN + .` (`RM_VALD`).
+  * HUD indicators remain active on demand even when RGB Matrix backlight is disabled via `FN + Z` or VIA (`Effect = 0`), while stopping WS2812 DMA flushes when no indicator is active to save power.
   * Holding `FN` highlights mapped layer keys in **orange** (`RGB_ADJ_ORANGE`) in WIN mode and **blue** (`RGB_ADJ_BLUE`) in MAC mode.
   * While holding `FN`, `ESC` displays charging status (white) or battery level (green >90%, blue >50%, yellow >10%, red 1–10%).
-  * CapsLock lights solid white when active; active wireless keys (`1`/`2`/`3`/`4`) fast-blink white during pairing, slow-blink white when reconnecting, and stay solid white when connected.
+  * CapsLock lights solid white when active.
+  * Channel indicator (`~` for USB on RGB variants; `1`/`2`/`3`/`4` for BT1–BT3/2.4G):
+    * **Fast-blinking soft blue** (`128 ms` / ~3.9 Hz): Bluetooth pairing (`MD_STATE_PAIRING`).
+    * **Fast-blinking soft green** (`128 ms` / ~3.9 Hz): 2.4GHz pairing (`MD_STATE_PAIRING`).
+    * **Slow-blinking white** (`800 ms`): Disconnected / reconnecting (always shown both globally and while holding `FN`).
+    * **Solid white**: Shown globally for `1.5 s` (`CONNECTED_CONFIRM_MS`) upon switching to or completing connection on a channel, and persistently while holding `FN` when connected.
 * **Wireless & VIA Protocol**:
   * Bluetooth devices advertise as `Bridge75 BT1`, `Bridge75 BT2`, and `Bridge75 BT3` (`MD_BT_NAME = "Bridge75 BT$"`).
   * RAW HID (VIA v13) uses QMK's native `host_driver_t.send_raw_hid` (`md_raw.c`) over both wired USB and the 2.4GHz dongle (`05ac:024f`), with CH582F `MD_SND_CMD_RAW` (`0x91`) no-ACK handling in `../wireless/module.c`.

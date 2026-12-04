@@ -69,10 +69,11 @@ This repository tracks upstream [`qmk/qmk_firmware`](https://github.com/qmk/qmk_
 - **Battery / Charging (`ESC` while holding `FN`)**:
   - **White**: USB plugged in and charging
   - **Green**: > 90% | **Blue**: > 50% | **Yellow**: > 10% | **Red**: 1–10%
-- **Wireless Channel Status (`1` / `2` / `3` / `4`)**:
-  - **Fast-blinking white**: Pairing (`MD_STATE_PAIRING`)
-  - **Slow-blinking white**: Reconnecting / disconnected (always shown when wireless is not connected)
-  - **Solid white** (while holding `FN`): Active channel connected
+- **Channel & Pairing Status (`` ` `` for USB on RGB variants; `1` / `2` / `3` / `4` for BT1–BT3 / 2.4G)**:
+  - **Fast-blinking soft blue** (`128 ms` / ~3.9 Hz): Bluetooth pairing (`MD_STATE_PAIRING`)
+  - **Fast-blinking soft green** (`128 ms` / ~3.9 Hz): 2.4GHz pairing (`MD_STATE_PAIRING`)
+  - **Slow-blinking white** (`800 ms`): Disconnected / reconnecting (always shown globally and while holding `FN`)
+  - **Solid white**: Shown globally for `1.5 s` upon switching to or connecting on a channel, and persistently while holding `FN` when connected
 
 ---
 
