@@ -20,18 +20,31 @@
 #include "quantum.h"
 #include "wireless.h"
 
+static inline usbstate_t usb_driver_state(void) {
+    return *(volatile const usbstate_t *)&USB_DRIVER.state;
+}
+
 void housekeeping_task_usb_suspend(void) {
 
     if (wireless_get_current_devs() == DEVS_USB) {
-        if ((USB_DRIVER.state == USB_SUSPENDED) && (USB_DRIVER.saved_state == USB_ACTIVE)) {
+        if ((usb_driver_state() == USB_SUSPENDED) && (USB_DRIVER.saved_state == USB_ACTIVE)) {
             print("[s]");
-            while (USB_DRIVER.state == USB_SUSPENDED) {
+            while (usb_driver_state() == USB_SUSPENDED) {
                 /* Do this in the suspended state */
                 suspend_power_down(); // on AVR this deep sleeps for 15ms
                 /* Remote wakeup */
                 if (suspend_wakeup_condition()) {
                     usbWakeupHost(&USB_DRIVER);
-                    restart_usb_driver(&USB_DRIVER);
+                    if (USB_DRIVER.status & 2U) {
+                        for (uint8_t i = 0; i < 20 && usb_driver_state() == USB_SUSPENDED; i++) {
+                            wait_ms(5);
+                        }
+                        if (usb_driver_state() == USB_SUSPENDED) {
+                            restart_usb_driver(&USB_DRIVER);
+                        }
+                    } else {
+                        restart_usb_driver(&USB_DRIVER);
+                    }
                 }
             }
             /* Woken up */

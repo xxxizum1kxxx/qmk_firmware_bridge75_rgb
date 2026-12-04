@@ -66,6 +66,16 @@ void md_send_devinfo(const char *name);
 void wireless_task(void);
 bool smsg_is_busy(void);
 
+static void bridge75_sync_module_sleep(void) {
+    if (confinfo.sleep_off) {
+        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_BT_DIS);
+        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_DIS);
+    } else {
+        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_BT_EN);
+        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_EN);
+    }
+}
+
 void eeconfig_init_kb(void) {
     confinfo.devs = DEVS_USB;
     eeconfig_update_kb(confinfo.raw);
@@ -96,11 +106,16 @@ void keyboard_post_init_kb(void) {
     }
     gpio_set_pin_output(USB_POWER_EN_PIN);
 
+    uint32_t wake_key_reg = PWR->GPREG1;
+    PWR->GPREG1           = 0;
+    if (PWR->GPREG0 == WAKEUP_MAGIC && confinfo.devs != DEVS_USB && (wake_key_reg & WAKE_KEY_MAGIC_MASK) == WAKE_KEY_MAGIC) {
+        wireless_register_wakeup_key((uint8_t)((wake_key_reg >> 8) & 0xFFU), (uint8_t)(wake_key_reg & 0xFFU));
+    }
+
     wireless_init();
     md_send_devinfo(MD_BT_NAME);
-    wait_ms(10);
     wireless_devs_change(!confinfo.devs, confinfo.devs, false);
-    post_init_timer = timer_read32();
+    post_init_timer = timer_read32() | 1U;
 
     keyboard_post_init_user();
 }
@@ -135,6 +150,10 @@ bool lpwr_is_allow_timeout_hook(void) {
     }
 
     return true;
+}
+
+void lpwr_presleep_abort_hook(void) {
+    gpio_write_pin_low(LED_POWER_EN_PIN);
 }
 
 // Forward declaration - defined in quantum/keyboard.c but not in header
@@ -177,11 +196,11 @@ void wireless_housekeeping_task_kb(void) {
 }
 
 void wireless_post_task(void) {
-    if (post_init_timer && timer_elapsed32(post_init_timer) >= 100) {
-        md_send_devctrl(MD_SND_CMD_DEVCTRL_FW_VERSION);   // get the module fw version.
-        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_BT_EN);  // timeout 30min to sleep in bt mode, enable
-        md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_EN); // timeout 30min to sleep in 2.4g mode, enable
-        wireless_devs_change(!confinfo.devs, confinfo.devs, false);
+    if (post_init_timer &&
+        (confinfo.devs == DEVS_USB || *md_getp_state() == MD_STATE_CONNECTED || timer_elapsed32(post_init_timer) >= 500) &&
+        !smsg_is_busy()) {
+        md_send_devctrl(MD_SND_CMD_DEVCTRL_FW_VERSION); // get the module fw version.
+        bridge75_sync_module_sleep();
         post_init_timer = 0x00;
     }
 }
@@ -274,6 +293,7 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
             if (record->event.pressed) {
                 confinfo.sleep_off = !confinfo.sleep_off;
                 eeconfig_update_kb(confinfo.raw);
+                bridge75_sync_module_sleep();
             }
             return false;
         }
@@ -401,6 +421,7 @@ void wireless_send_nkro(report_nkro_t *report) {
     uint8_t                  wls_report_nkro[MD_SND_CMD_NKRO_LEN] = {0};
 
     if (MD_STATE_PAIRING == *md_getp_state()) {
+        wireless_pending_clear();
         return;
     }
 
@@ -479,13 +500,15 @@ void wireless_send_nkro(report_nkro_t *report) {
     }
 #endif
 
-    if (smsg_is_busy()) {
+    if (smsg_is_busy() && *md_getp_state() == MD_STATE_CONNECTED) {
         wireless_task();
     }
 
-    extern host_driver_t wireless_driver;
-    wireless_driver.send_keyboard(&temp_report_keyboard);
-    md_send_nkro(wls_report_nkro);
+    uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
+    _Static_assert((MD_SND_CMD_KB_LEN) - (WLS_KEYBOARD_REPORT_KEYS) >= 2, "WLS_KEYBOARD_REPORT_KEYS cannot be greater than MD_SND_CMD_KB_LEN - 2.");
+    memcpy(wls_report_kb, (uint8_t *)&temp_report_keyboard.mods, WLS_KEYBOARD_REPORT_KEYS + 2);
+
+    wireless_send_key_report(wls_report_kb, wls_report_nkro, true);
 }
 
 // Temporarily moved to lpws_wb32.c

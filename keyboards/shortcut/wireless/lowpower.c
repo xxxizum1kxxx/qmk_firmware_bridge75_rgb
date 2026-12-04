@@ -22,6 +22,10 @@
 #    define LPWR_WAKEUP_DELAY 200
 #endif
 
+#ifndef LPWR_HOST_SUSPEND_MIN_IDLE_MS
+#    define LPWR_HOST_SUSPEND_MIN_IDLE_MS 5000
+#endif
+
 static lpwr_state_t lpwr_state       = LPWR_NORMAL;
 static lpwr_mode_t lpwr_mode         = LPWR_MODE_TIMEOUT;
 static uint32_t lpwr_timeout_value   = LPWR_TIMEOUT;
@@ -29,7 +33,8 @@ static uint32_t lpwr_timestamp       = 0x00;
 static lpwr_wakeupcd_t lpwr_wakeupcd = LPWR_WAKEUP_NONE;
 static bool manual_timeout           = false;
 
-static bool rgb_enable_bak = false;
+static bool rgb_enable_bak           = false;
+static uint32_t sleep_enter_activity = 0;
 
 void last_matrix_activity_trigger(void);
 
@@ -130,7 +135,9 @@ void md_receive_host_cb(bool resume) {
             lpwr_set_state(LPWR_WAKEUP);
         }
     } else {
-        if (lpwr_get_state() == LPWR_NORMAL) {
+        if (wireless_get_current_devs() == DEVS_2G4 &&
+            lpwr_get_state() == LPWR_NORMAL &&
+            last_input_activity_elapsed() >= LPWR_HOST_SUSPEND_MIN_IDLE_MS) {
             manual_timeout = true;
         }
     }
@@ -226,6 +233,9 @@ bool lpwr_is_allow_wakeup(void) {
 void lpwr_presleep_hook(void) __attribute__((weak));
 void lpwr_presleep_hook(void) {}
 
+void lpwr_presleep_abort_hook(void) __attribute__((weak));
+void lpwr_presleep_abort_hook(void) {}
+
 void lpwr_presleep_cb(void) __attribute__((weak));
 void lpwr_presleep_cb(void) {
 
@@ -288,17 +298,62 @@ void lpwr_wakeup_cb(void) {
     last_matrix_activity_trigger();
 }
 
+static bool lpwr_should_abort_sleep(void) {
+    if (last_input_activity_time() != sleep_enter_activity) {
+        return true;
+    }
+
+    if (!lpwr_is_allow_timeout_hook()) {
+        return true;
+    }
+
+    if ((wireless_get_current_devs() == DEVS_USB) && (USB_DRIVER.state == USB_ACTIVE)) {
+        return true;
+    }
+
+    return false;
+}
+
+static void lpwr_abort_from_stop(void) {
+    lpwr_presleep_abort_hook();
+
+    led_wakeup();
+#if defined(RGB_MATRIX_ENABLE)
+    rgb_matrix_set_suspend_state(false);
+#elif defined(RGBLIGHT_ENABLE) && defined(RGBLIGHT_SLEEP)
+    rgblight_wakeup();
+#endif
+
+    if (rgb_enable_bak) {
+#if defined(RGB_MATRIX_ENABLE)
+        rgb_matrix_enable_noeeprom();
+#elif defined(RGBLIGHT_ENABLE)
+        rgblight_enable_noeeprom();
+#endif
+        rgb_enable_bak = false;
+    }
+
+    lpwr_update_timestamp();
+    lpwr_set_state(LPWR_NORMAL);
+}
+
 void lpwr_task(void) __attribute__((weak));
 void lpwr_task(void) {
 
     switch (lpwr_get_state()) {
         case LPWR_NORMAL: {
             if (lpwr_is_allow_timeout()) {
+                sleep_enter_activity = last_input_activity_time();
                 lpwr_update_timestamp();
                 lpwr_set_state(LPWR_PRESLEEP);
             }
         } break;
         case LPWR_PRESLEEP: {
+            if (lpwr_should_abort_sleep()) {
+                lpwr_update_timestamp();
+                lpwr_set_state(LPWR_NORMAL);
+                break;
+            }
             if (lpwr_is_allow_presleep()) {
                 lpwr_presleep_cb();
                 lpwr_update_timestamp();
@@ -306,6 +361,10 @@ void lpwr_task(void) {
             }
         } break;
         case LPWR_STOP: {
+            if (lpwr_should_abort_sleep()) {
+                lpwr_abort_from_stop();
+                break;
+            }
             if (lpwr_is_allow_stop()) {
                 lpwr_update_timestamp();
                 lpwr_stop_cb();

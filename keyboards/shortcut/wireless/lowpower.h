@@ -38,6 +38,7 @@ bool lpwr_get_timeout_manual(void);
 void lpwr_set_state(lpwr_state_t state);
 void lpwr_set_mode(lpwr_mode_t mode);
 void lpwr_task(void);
+void lpwr_presleep_abort_hook(void);
 
 // lp_sleep.c interface (ENTRY_STOP_MODE)
 #ifdef ENTRY_STOP_MODE

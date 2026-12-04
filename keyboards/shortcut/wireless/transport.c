@@ -14,6 +14,7 @@
 
 extern host_driver_t chibios_driver;
 extern host_driver_t wireless_driver;
+extern void wireless_pending_clear(void);
 
 static transport_t transport = TRANSPORT_USB;
 
@@ -27,6 +28,7 @@ void wls_transport_enable(bool enable) {
             usb_device_state_set_protocol(true);
         }
     } else {
+        wireless_pending_clear();
         if (*md_getp_state() == MD_STATE_CONNECTED) {
             wireless_driver.send_keyboard(NULL);
             wireless_driver.send_nkro(NULL);
@@ -137,7 +139,7 @@ void usb_remote_wakeup(void) {
 }
 
 #ifndef USB_REMOTE_USE_QMK
-void usb_remote_host(void) {
+static bool usb_remote_host(void) {
 
     if (USB_DRIVER.state == USB_SUSPENDED) {
         if ((USB_DRIVER.status & 2U) && suspend_wakeup_condition()) {
@@ -152,11 +154,14 @@ void usb_remote_host(void) {
             wait_ms(USB_SUSPEND_WAKEUP_DELAY);
             update_matrix_state_after_wakeup();
 #    endif
-        }
 #    if !defined(USB_REMOTE_USE_QMK) && USB_POWER_DOWN_DELAY
-        suspend_wakeup_init();
+            suspend_wakeup_init();
 #    endif
+            return true;
+        }
     }
+
+    return false;
 }
 
 __attribute__((weak)) bool wireless_pre_process_record_kb(uint16_t keycode, keyrecord_t *record) {
@@ -164,8 +169,8 @@ __attribute__((weak)) bool wireless_pre_process_record_kb(uint16_t keycode, keyr
 }
 
 bool pre_process_record_kb(uint16_t keycode, keyrecord_t *record) {
-    if (get_transport() == TRANSPORT_USB) {
-        usb_remote_host();
+    if (get_transport() == TRANSPORT_USB && usb_remote_host()) {
+        return false;
     }
 
     if (!wireless_pre_process_record_kb(keycode, record)) {
