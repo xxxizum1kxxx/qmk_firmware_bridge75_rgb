@@ -119,7 +119,7 @@ static void lp_exti_init(void) {
         if (row_pins[i] != NO_PIN) {
             gpio_set_pin_input_high(row_pins[i]);
             waitInputPinDelay();
-            palEnableLineEvent(row_pins[i], PAL_EVENT_MODE_BOTH_EDGES);
+            palEnableLineEvent(row_pins[i], PAL_EVENT_MODE_FALLING_EDGE);
             lp_enable_nvic_for_pad(PAL_PAD(row_pins[i]));
         }
     }
@@ -135,7 +135,7 @@ static void lp_exti_init(void) {
         if (col_pins[i] != NO_PIN) {
             gpio_set_pin_input_high(col_pins[i]);
             waitInputPinDelay();
-            palEnableLineEvent(col_pins[i], PAL_EVENT_MODE_BOTH_EDGES);
+            palEnableLineEvent(col_pins[i], PAL_EVENT_MODE_FALLING_EDGE);
             lp_enable_nvic_for_pad(PAL_PAD(col_pins[i]));
         }
     }
@@ -189,8 +189,74 @@ static void stop_mode_entry(void) {
     SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
 }
 
+#ifdef WB32_WAKE_RESET_HACK
+static void lp_settle_delay(void) {
+    // Runs at 8 MHz MHSI with interrupts disabled (~15-25 us)
+    for (volatile uint32_t d = 0; d < 40; d++) {}
+}
+
+static void lp_capture_wake_key(void) {
+#    if DIODE_DIRECTION == ROW2COL
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+        if (col_pins[c] != NO_PIN) {
+            gpio_write_pin_high(col_pins[c]);
+        }
+    }
+    lp_settle_delay();
+
+    for (uint8_t attempt = 0; attempt < 32; attempt++) {
+        for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+            if (col_pins[c] == NO_PIN) {
+                continue;
+            }
+            gpio_write_pin_low(col_pins[c]);
+            lp_settle_delay();
+
+            for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+                if (row_pins[r] != NO_PIN && !gpio_read_pin(row_pins[r])) {
+                    PWR->GPREG1 = WAKE_KEY_MAGIC | ((uint32_t)r << 8) | (uint32_t)c;
+                    gpio_write_pin_high(col_pins[c]);
+                    return;
+                }
+            }
+
+            gpio_write_pin_high(col_pins[c]);
+        }
+    }
+#    elif DIODE_DIRECTION == COL2ROW
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        if (row_pins[r] != NO_PIN) {
+            gpio_write_pin_high(row_pins[r]);
+        }
+    }
+    lp_settle_delay();
+
+    for (uint8_t attempt = 0; attempt < 32; attempt++) {
+        for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+            if (row_pins[r] == NO_PIN) {
+                continue;
+            }
+            gpio_write_pin_low(row_pins[r]);
+            lp_settle_delay();
+
+            for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+                if (col_pins[c] != NO_PIN && !gpio_read_pin(col_pins[c])) {
+                    PWR->GPREG1 = WAKE_KEY_MAGIC | ((uint32_t)r << 8) | (uint32_t)c;
+                    gpio_write_pin_high(row_pins[r]);
+                    return;
+                }
+            }
+
+            gpio_write_pin_high(row_pins[r]);
+        }
+    }
+#    endif
+}
+#endif
+
 static void lp_clock_enable(void) {
 #ifdef WB32_WAKE_RESET_HACK
+    lp_capture_wake_key();
     NVIC_SystemReset();
 #endif
 
@@ -245,6 +311,7 @@ void lp_system_sleep(void) {
     // Mark that we're entering deep sleep - used by bootmagic_scan to skip
     // the bootmagic check on wake for faster restart
     PWR->GPREG0 = WAKEUP_MAGIC;
+    PWR->GPREG1 = 0;
 
     chSysLock();
     lp_exti_init();

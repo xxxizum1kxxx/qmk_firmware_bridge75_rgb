@@ -4,6 +4,7 @@
 
 #include "quantum.h"
 #include "wireless.h"
+#include "smsg.h"
 
 #ifndef WLS_INQUIRY_BAT_TIME
 #    define WLS_INQUIRY_BAT_TIME 3000
@@ -13,7 +14,37 @@
 #    define WLS_KEYBOARD_REPORT_KEYS KEYBOARD_REPORT_KEYS
 #endif
 
+#ifndef WLS_PENDING_QUEUE_SIZE
+#    define WLS_PENDING_QUEUE_SIZE 16
+#endif
+
+#ifndef WLS_PENDING_TIMEOUT_MS
+#    define WLS_PENDING_TIMEOUT_MS 1500
+#endif
+
+#ifndef WLS_RECONNECT_THROTTLE_MS
+#    define WLS_RECONNECT_THROTTLE_MS 1000
+#endif
+
+typedef struct {
+    uint8_t kb[MD_SND_CMD_KB_LEN];
+    uint8_t nkro[MD_SND_CMD_NKRO_LEN];
+    bool    send_nkro;
+} wls_pending_report_t;
+
 static uint8_t wls_devs = DEVS_USB;
+
+static wls_pending_report_t wls_pending_queue[WLS_PENDING_QUEUE_SIZE];
+static uint8_t              wls_pending_head       = 0;
+static uint8_t              wls_pending_tail       = 0;
+static uint8_t              wls_pending_count      = 0;
+static uint32_t             wls_pending_first_time = 0;
+
+static uint32_t wls_reconnect_timer = 0;
+
+static bool    wls_wake_key_pending = false;
+static uint8_t wls_wake_key_row     = 0;
+static uint8_t wls_wake_key_col     = 0;
 
 void last_matrix_activity_trigger(void);
 
@@ -52,17 +83,83 @@ uint8_t wireless_keyboard_leds(void) {
     return 0;
 }
 
-void wireless_send_keyboard(report_keyboard_t *report) __attribute__((weak));
-void wireless_send_keyboard(report_keyboard_t *report) {
-    if(MD_STATE_PAIRING == *md_getp_state()){
+void wireless_pending_clear(void) {
+    wls_pending_head       = 0;
+    wls_pending_tail       = 0;
+    wls_pending_count      = 0;
+    wls_pending_first_time = 0;
+}
+
+void wireless_register_wakeup_key(uint8_t row, uint8_t col) {
+    if (row < MATRIX_ROWS && col < MATRIX_COLS) {
+        wls_wake_key_row     = row;
+        wls_wake_key_col     = col;
+        wls_wake_key_pending = true;
+    }
+}
+
+static void wireless_request_reconnect(void) {
+    if (wls_devs != DEVS_USB && sync_timer_elapsed32(wls_reconnect_timer) >= WLS_RECONNECT_THROTTLE_MS) {
+        wireless_devs_change(wls_devs, wls_devs, false);
+    }
+}
+
+void wireless_send_key_report(const uint8_t *kb_data, const uint8_t *nkro_data, bool send_nkro) {
+    if (MD_STATE_PAIRING == *md_getp_state()) {
+        wireless_pending_clear();
         return;
     }
-    uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
+
+    if (*md_getp_state() == MD_STATE_CONNECTED && wls_pending_count == 0) {
+        if (kb_data != NULL) {
+            md_send_kb((uint8_t *)kb_data);
+        } else {
+            uint8_t empty_kb[MD_SND_CMD_KB_LEN] = {0};
+            md_send_kb(empty_kb);
+        }
+        if (send_nkro) {
+            if (nkro_data != NULL) {
+                md_send_nkro((uint8_t *)nkro_data);
+            } else {
+                uint8_t empty_nkro[MD_SND_CMD_NKRO_LEN] = {0};
+                md_send_nkro(empty_nkro);
+            }
+        }
+        return;
+    }
+
+    if (wls_pending_count == 0) {
+        wls_pending_first_time = sync_timer_read32();
+    } else if (wls_pending_count >= WLS_PENDING_QUEUE_SIZE) {
+        wls_pending_head = (wls_pending_head + 1) % WLS_PENDING_QUEUE_SIZE;
+        wls_pending_count--;
+    }
+
+    wls_pending_report_t *slot = &wls_pending_queue[wls_pending_tail];
+    if (kb_data != NULL) {
+        memcpy(slot->kb, kb_data, MD_SND_CMD_KB_LEN);
+    } else {
+        memset(slot->kb, 0, MD_SND_CMD_KB_LEN);
+    }
+    if (send_nkro && nkro_data != NULL) {
+        memcpy(slot->nkro, nkro_data, MD_SND_CMD_NKRO_LEN);
+        slot->send_nkro = true;
+    } else {
+        memset(slot->nkro, 0, MD_SND_CMD_NKRO_LEN);
+        slot->send_nkro = send_nkro;
+    }
+
+    wls_pending_tail = (wls_pending_tail + 1) % WLS_PENDING_QUEUE_SIZE;
+    wls_pending_count++;
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
-        return;
+        wireless_request_reconnect();
     }
+}
+
+void wireless_send_keyboard(report_keyboard_t *report) __attribute__((weak));
+void wireless_send_keyboard(report_keyboard_t *report) {
+    uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
 
     _Static_assert((MD_SND_CMD_KB_LEN) - (WLS_KEYBOARD_REPORT_KEYS) >= 2, "WLS_KEYBOARD_REPORT_KEYS cannot be greater than MD_SND_CMD_KB_LEN - 2.");
 
@@ -70,7 +167,7 @@ void wireless_send_keyboard(report_keyboard_t *report) {
         memcpy(wls_report_kb, (uint8_t *)&report->mods, WLS_KEYBOARD_REPORT_KEYS + 2);
     }
 
-    md_send_kb(wls_report_kb);
+    wireless_send_key_report(wls_report_kb, NULL, false);
 }
 
 void wireless_send_nkro(report_nkro_t *report) __attribute__((weak));
@@ -78,17 +175,12 @@ void wireless_send_nkro(report_nkro_t *report) {
     static report_keyboard_t temp_report_keyboard = {0};
     uint8_t wls_report_nkro[MD_SND_CMD_NKRO_LEN]  = {0};
 
-    if(MD_STATE_PAIRING == *md_getp_state()){
+    if (MD_STATE_PAIRING == *md_getp_state()) {
+        wireless_pending_clear();
         return;
     }
-
 
 #ifdef NKRO_ENABLE
-    if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
-        return;
-    }
-
     if (report != NULL) {
         report_nkro_t temp_report_nkro = *report;
         uint8_t key_count              = 0;
@@ -157,8 +249,11 @@ void wireless_send_nkro(report_nkro_t *report) {
     }
 #endif
 
-    wireless_driver.send_keyboard(&temp_report_keyboard);
-    md_send_nkro(wls_report_nkro);
+    uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
+    _Static_assert((MD_SND_CMD_KB_LEN) - (WLS_KEYBOARD_REPORT_KEYS) >= 2, "WLS_KEYBOARD_REPORT_KEYS cannot be greater than MD_SND_CMD_KB_LEN - 2.");
+    memcpy(wls_report_kb, (uint8_t *)&temp_report_keyboard.mods, WLS_KEYBOARD_REPORT_KEYS + 2);
+
+    wireless_send_key_report(wls_report_kb, wls_report_nkro, true);
 }
 
 void wireless_send_mouse(report_mouse_t *report) __attribute__((weak));
@@ -179,7 +274,7 @@ void wireless_send_mouse(report_mouse_t *report) {
     wls_report_mouse_t wls_report_mouse = {0};
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -203,7 +298,7 @@ void wireless_send_extra(report_extra_t *report) {
     uint16_t usage = 0;
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -240,9 +335,13 @@ void wireless_devs_change(uint8_t old_devs, uint8_t new_devs, bool reset) {
     if ((wls_devs != new_devs) || reset) {
         *md_getp_state()     = MD_STATE_DISCONNECTED;
         *md_getp_indicator() = 0;
+        wireless_pending_clear();
     }
 
     wls_devs = new_devs;
+    if (new_devs != DEVS_USB) {
+        wls_reconnect_timer = sync_timer_read32();
+    }
     last_matrix_activity_trigger();
 
     md_devs_change(new_devs, reset);
@@ -252,6 +351,26 @@ void wireless_devs_change(uint8_t old_devs, uint8_t new_devs, bool reset) {
 
 uint8_t wireless_get_current_devs(void) {
     return wls_devs;
+}
+
+void protocol_keyboard_task(void) {
+    if (get_transport() == TRANSPORT_WLS && host_get_driver() != &wireless_driver) {
+        wls_transport_enable(true);
+    }
+
+    if (wls_wake_key_pending) {
+        wls_wake_key_pending = false;
+        matrix_scan();
+        if ((matrix_get_row(wls_wake_key_row) & ((matrix_row_t)1 << wls_wake_key_col)) == 0) {
+            uint16_t keycode = keymap_key_to_keycode(get_highest_layer(default_layer_state), (keypos_t){.col = wls_wake_key_col, .row = wls_wake_key_row});
+            if (keycode != KC_NO && keycode != KC_TRNS && keycode != QK_BOOT && keycode != EE_CLR) {
+                action_exec(MAKE_KEYEVENT(wls_wake_key_row, wls_wake_key_col, true));
+                action_exec(MAKE_KEYEVENT(wls_wake_key_row, wls_wake_key_col, false));
+            }
+        }
+    }
+
+    keyboard_task();
 }
 
 void wireless_pre_task(void) __attribute__((weak));
@@ -265,6 +384,24 @@ void wireless_task(void) {
     wireless_pre_task();
     lpwr_task();
     md_main_task();
+
+    if (*md_getp_state() == MD_STATE_PAIRING || *md_getp_state() == MD_STATE_REJECT) {
+        wireless_pending_clear();
+    } else if (wls_pending_count > 0) {
+        if (get_transport() != TRANSPORT_WLS || sync_timer_elapsed32(wls_pending_first_time) > WLS_PENDING_TIMEOUT_MS) {
+            wireless_pending_clear();
+        } else if (*md_getp_state() == MD_STATE_CONNECTED && !smsg_is_busy()) {
+            wls_pending_report_t *entry = &wls_pending_queue[wls_pending_head];
+            md_send_kb(entry->kb);
+            if (entry->send_nkro) {
+                md_send_nkro(entry->nkro);
+            }
+            wls_pending_head = (wls_pending_head + 1) % WLS_PENDING_QUEUE_SIZE;
+            wls_pending_count--;
+            wls_pending_first_time = (wls_pending_count == 0) ? 0 : sync_timer_read32();
+        }
+    }
+
     wireless_post_task();
 
     /* usb_remote_wakeup() should be invoked last so that we have chance
