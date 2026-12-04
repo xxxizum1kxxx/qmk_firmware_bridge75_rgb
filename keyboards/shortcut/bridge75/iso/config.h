@@ -6,6 +6,7 @@
 /* KEYS */
 #define CAPSLOCK_INDEX 43
 #define ESCAPE_INDEX 0
+#define DEVS_USB_INDEX 14
 #define DEVS_BT1_INDEX 15
 #define DEVS_BT2_INDEX 16
 #define DEVS_BT3_INDEX 17

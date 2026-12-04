@@ -7,15 +7,27 @@
 #include "bridge75.h"
 #include "bootloader.h"
 
-#ifndef BLINK_BASE
-#define BLINK_BASE 128
+#ifndef BLINK_FAST_MS
+#    define BLINK_FAST_MS 128
 #endif
+#ifndef BLINK_SLOW_MS
+#    define BLINK_SLOW_MS 800
+#endif
+
+// Brief solid-white confirmation window (ms) after channel switch or connection
+#ifndef CONNECTED_CONFIRM_MS
+#    define CONNECTED_CONFIRM_MS 1500
+#endif
+
+// Settle window (ms) before off-state indicator flush after RGB disable or LED power re-enable
+#define OFF_INDICATORS_SETTLE_MS 15
 
 // Magic value to detect wakeup from deep sleep (must match lp_sleep.c)
 #define WAKEUP_MAGIC 0x5AA5
 
 #ifdef WIRELESS_ENABLE
 #include "wireless.h"
+#include "usb_main.h"
 
 typedef union {
     uint32_t raw;
@@ -53,7 +65,6 @@ static long_pressed_key_t long_pressed_keys[] = {
 
 uint32_t post_init_timer = 0x00;
 
-uint8_t blink_index  = 0;
 bool    blink_fast   = true;
 bool    blink_slow   = true;
 
@@ -65,6 +76,97 @@ void md_send_devinfo(const char *name);
 // wireless_task processing and to prevent sleep when smsg_is_busy.
 void wireless_task(void);
 bool smsg_is_busy(void);
+
+// Forward declaration - defined in quantum/keyboard.c but not in header
+void last_matrix_activity_trigger(void);
+
+static uint8_t  conn_track_devs      = 0xFF;
+static bool     conn_track_connected = false;
+static uint32_t conn_confirm_timer   = 0;
+
+static bool bridge75_devs_has_led(uint8_t devs) {
+    switch (devs) {
+        case DEVS_BT1:
+        case DEVS_BT2:
+        case DEVS_BT3:
+        case DEVS_2G4:
+            return true;
+#ifdef DEVS_USB_INDEX
+        case DEVS_USB:
+            return true;
+#endif
+        default:
+            return false;
+    }
+}
+
+static bool bridge75_is_dev_connected(void) {
+    if (confinfo.devs == DEVS_USB) {
+        return gpio_read_pin(BT_CABLE_PIN) && (USB_DRIVER.state == USB_ACTIVE);
+    }
+    return *md_getp_state() == MD_STATE_CONNECTED;
+}
+
+static void bridge75_arm_conn_confirm(void) {
+    conn_confirm_timer = timer_read32() | 1U;
+    last_matrix_activity_trigger();
+}
+
+static bool bridge75_is_conn_confirm_active(void) {
+    if (conn_confirm_timer == 0) {
+        return false;
+    }
+    if (!bridge75_is_dev_connected() || timer_elapsed32(conn_confirm_timer) >= CONNECTED_CONFIRM_MS) {
+        conn_confirm_timer = 0;
+        return false;
+    }
+    return true;
+}
+
+static void bridge75_update_conn_confirm(void) {
+    bool connected = bridge75_is_dev_connected();
+
+    if (conn_track_devs == 0xFF || confinfo.devs != conn_track_devs) {
+        conn_track_devs      = confinfo.devs;
+        conn_track_connected = connected;
+        if (connected) {
+            bridge75_arm_conn_confirm();
+        } else {
+            conn_confirm_timer = 0;
+        }
+        return;
+    }
+
+    if (!conn_track_connected && connected) {
+        bridge75_arm_conn_confirm();
+    } else if (!connected) {
+        conn_confirm_timer = 0;
+    }
+
+    conn_track_connected = connected;
+    (void)bridge75_is_conn_confirm_active();
+}
+
+#ifdef RGB_MATRIX_ENABLE
+static bool     off_indicators_drawn      = false;
+static bool     last_rgb_enabled          = true;
+static uint32_t off_indicators_timer      = 0;
+static uint32_t off_indicators_holdoff    = 0;
+static uint16_t off_indicators_holdoff_ms = 0;
+static uint8_t  off_last_layer            = 0;
+static bool     off_last_caps             = false;
+static uint8_t  off_last_md_state         = 0;
+static uint8_t  off_last_devs             = 0;
+static bool     off_last_connected        = false;
+static bool     off_last_confirm          = false;
+
+static void bridge75_arm_off_indicators_holdoff(uint16_t delay_ms) {
+    off_indicators_holdoff    = timer_read32() | 1U;
+    off_indicators_holdoff_ms = delay_ms;
+}
+
+static void bridge75_off_indicators_task(void);
+#endif
 
 static void bridge75_sync_module_sleep(void) {
     if (confinfo.sleep_off) {
@@ -117,6 +219,13 @@ void keyboard_post_init_kb(void) {
     wireless_devs_change(!confinfo.devs, confinfo.devs, false);
     post_init_timer = timer_read32() | 1U;
 
+#ifdef RGB_MATRIX_ENABLE
+    if (!rgb_matrix_is_enabled()) {
+        last_rgb_enabled = false;
+        bridge75_arm_off_indicators_holdoff(RGB_MATRIX_LED_FLUSH_LIMIT + OFF_INDICATORS_SETTLE_MS);
+    }
+#endif
+
     keyboard_post_init_user();
 }
 
@@ -154,10 +263,12 @@ bool lpwr_is_allow_timeout_hook(void) {
 
 void lpwr_presleep_abort_hook(void) {
     gpio_write_pin_low(LED_POWER_EN_PIN);
+#ifdef RGB_MATRIX_ENABLE
+    if (!rgb_matrix_is_enabled()) {
+        bridge75_arm_off_indicators_holdoff(OFF_INDICATORS_SETTLE_MS);
+    }
+#endif
 }
-
-// Forward declaration - defined in quantum/keyboard.c but not in header
-void last_matrix_activity_trigger(void);
 
 // Check for long-press on wireless keys to trigger pairing mode
 static void long_pressed_keys_hook(void) {
@@ -193,6 +304,12 @@ void wireless_housekeeping_task_kb(void) {
 
     // Check for long-press on wireless keys
     long_pressed_keys_hook();
+
+    bridge75_update_conn_confirm();
+
+#ifdef RGB_MATRIX_ENABLE
+    bridge75_off_indicators_task();
+#endif
 }
 
 void wireless_post_task(void) {
@@ -245,6 +362,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         gpio_write_pin_low(LED_POWER_EN_PIN);
         if (usb_rgb_was_enabled) {
             rgb_matrix_enable_noeeprom();
+        } else {
+#ifdef RGB_MATRIX_ENABLE
+            bridge75_arm_off_indicators_holdoff(OFF_INDICATORS_SETTLE_MS);
+#endif
         }
         usb_rgb_off = false;
     }
@@ -264,7 +385,12 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
             return false;
         }
         case BT_USB: {
-            wireless_devs_change(wireless_get_current_devs(), DEVS_USB, false);
+            if (record->event.pressed) {
+                wireless_devs_change(wireless_get_current_devs(), DEVS_USB, false);
+                if (bridge75_is_dev_connected()) {
+                    bridge75_arm_conn_confirm();
+                }
+            }
             return false;
         }
         case BT_HOST1:
@@ -278,8 +404,11 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
                 if (keycode == long_pressed_keys[i].keycode) {
                     if (record->event.pressed) {
                         // Start timer and switch device immediately
-                        long_pressed_keys[i].press_time = timer_read32();
+                        long_pressed_keys[i].press_time = timer_read32() | 1U;
                         wireless_devs_change(wireless_get_current_devs(), long_pressed_keys[i].devs, false);
+                        if (bridge75_is_dev_connected()) {
+                            bridge75_arm_conn_confirm();
+                        }
                     } else {
                         // Clear timer on release
                         long_pressed_keys[i].press_time = 0;
@@ -309,60 +438,83 @@ void wireless_devs_change_kb(uint8_t old_devs, uint8_t new_devs, bool reset) {
     }
 }
 
-void blink(uint8_t key_index, uint8_t r, uint8_t g, uint8_t b, bool blink) {
-    if (blink) {
+static void set_indicator_color(uint8_t led_min, uint8_t led_max, uint8_t key_index, uint8_t r, uint8_t g, uint8_t b) {
+    if (key_index >= led_min && key_index < led_max) {
         rgb_matrix_set_color(key_index, r, g, b);
-    } else {
-        rgb_matrix_set_color(key_index, RGB_OFF);
     }
 }
 
-void connection_indicators(void) {
+static void blink_indicator(uint8_t led_min, uint8_t led_max, uint8_t key_index, uint8_t r, uint8_t g, uint8_t b, bool on) {
+    if (on) {
+        set_indicator_color(led_min, led_max, key_index, r, g, b);
+    } else {
+        set_indicator_color(led_min, led_max, key_index, RGB_OFF);
+    }
+}
+
+static void connection_indicators(uint8_t led_min, uint8_t led_max) {
+    uint8_t md_state = *md_getp_state();
+
     switch (confinfo.devs) {
-        case DEVS_BT1: {
-            if (*md_getp_state() == MD_STATE_PAIRING) {
-                blink(DEVS_BT1_INDEX, RGB_ADJ_WHITE, blink_fast);
-            } else if (*md_getp_state() != MD_STATE_CONNECTED) {
-                blink(DEVS_BT1_INDEX, RGB_ADJ_WHITE, blink_slow);
+#ifdef DEVS_USB_INDEX
+        case DEVS_USB: {
+            if (bridge75_is_dev_connected()) {
+                set_indicator_color(led_min, led_max, DEVS_USB_INDEX, RGB_ADJ_WHITE);
             } else {
-                rgb_matrix_set_color(DEVS_BT1_INDEX, RGB_ADJ_WHITE);
+                blink_indicator(led_min, led_max, DEVS_USB_INDEX, RGB_ADJ_WHITE, blink_slow);
+            }
+        } break;
+#endif
+        case DEVS_BT1: {
+            if (md_state == MD_STATE_PAIRING) {
+                blink_indicator(led_min, led_max, DEVS_BT1_INDEX, RGB_ADJ_SOFT_BLUE, blink_fast);
+            } else if (md_state != MD_STATE_CONNECTED) {
+                blink_indicator(led_min, led_max, DEVS_BT1_INDEX, RGB_ADJ_WHITE, blink_slow);
+            } else {
+                set_indicator_color(led_min, led_max, DEVS_BT1_INDEX, RGB_ADJ_WHITE);
             }
         } break;
         case DEVS_BT2: {
-            if (*md_getp_state() == MD_STATE_PAIRING) {
-                blink(DEVS_BT2_INDEX, RGB_ADJ_WHITE, blink_fast);
-            } else if (*md_getp_state() != MD_STATE_CONNECTED) {
-                blink(DEVS_BT2_INDEX, RGB_ADJ_WHITE, blink_slow);
+            if (md_state == MD_STATE_PAIRING) {
+                blink_indicator(led_min, led_max, DEVS_BT2_INDEX, RGB_ADJ_SOFT_BLUE, blink_fast);
+            } else if (md_state != MD_STATE_CONNECTED) {
+                blink_indicator(led_min, led_max, DEVS_BT2_INDEX, RGB_ADJ_WHITE, blink_slow);
             } else {
-                rgb_matrix_set_color(DEVS_BT2_INDEX, RGB_ADJ_WHITE);
+                set_indicator_color(led_min, led_max, DEVS_BT2_INDEX, RGB_ADJ_WHITE);
             }
         } break;
         case DEVS_BT3: {
-            if (*md_getp_state() == MD_STATE_PAIRING) {
-                blink(DEVS_BT3_INDEX, RGB_ADJ_WHITE, blink_fast);
-            } else if (*md_getp_state() != MD_STATE_CONNECTED) {
-                blink(DEVS_BT3_INDEX, RGB_ADJ_WHITE, blink_slow);
+            if (md_state == MD_STATE_PAIRING) {
+                blink_indicator(led_min, led_max, DEVS_BT3_INDEX, RGB_ADJ_SOFT_BLUE, blink_fast);
+            } else if (md_state != MD_STATE_CONNECTED) {
+                blink_indicator(led_min, led_max, DEVS_BT3_INDEX, RGB_ADJ_WHITE, blink_slow);
             } else {
-                rgb_matrix_set_color(DEVS_BT3_INDEX, RGB_ADJ_WHITE);
+                set_indicator_color(led_min, led_max, DEVS_BT3_INDEX, RGB_ADJ_WHITE);
             }
         } break;
         case DEVS_2G4: {
-            if (*md_getp_state() == MD_STATE_PAIRING) {
-                blink(DEVS_2G4_INDEX, RGB_ADJ_WHITE, blink_fast);
-            } else if (*md_getp_state() != MD_STATE_CONNECTED) {
-                blink(DEVS_2G4_INDEX, RGB_ADJ_WHITE, blink_slow);
+            if (md_state == MD_STATE_PAIRING) {
+                blink_indicator(led_min, led_max, DEVS_2G4_INDEX, RGB_ADJ_SOFT_GREEN, blink_fast);
+            } else if (md_state != MD_STATE_CONNECTED) {
+                blink_indicator(led_min, led_max, DEVS_2G4_INDEX, RGB_ADJ_WHITE, blink_slow);
             } else {
-                rgb_matrix_set_color(DEVS_2G4_INDEX, RGB_ADJ_WHITE);
+                set_indicator_color(led_min, led_max, DEVS_2G4_INDEX, RGB_ADJ_WHITE);
             }
         } break;
+        default:
+            break;
     }
+}
+
+static void bridge75_update_blink_state(void) {
+    uint32_t now = timer_read32();
+    blink_fast   = ((now / BLINK_FAST_MS) & 1U) == 0U;
+    blink_slow   = ((now / BLINK_SLOW_MS) & 1U) == 0U;
 }
 
 bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
     uint8_t current_layer = get_highest_layer(default_layer_state | layer_state);
-    blink_index = blink_index + 1;
-    blink_fast  = (blink_index % (BLINK_BASE/2) == 0) ? !blink_fast : blink_fast;
-    blink_slow  = (blink_index % BLINK_BASE == 0) ? !blink_slow : blink_slow;
+    bridge75_update_blink_state();
 
     if (!rgb_matrix_indicators_advanced_user(led_min, led_max)) {
         return false;
@@ -388,32 +540,132 @@ bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
 
         if (gpio_read_pin(BT_CABLE_PIN) && !gpio_read_pin(BT_CHARGE_PIN)) {
             // Check if we are plugged in and charging
-            rgb_matrix_set_color(ESCAPE_INDEX, RGB_ADJ_WHITE);
+            set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_ADJ_WHITE);
         } else {
             uint8_t bat_level = *md_getp_bat();
             if (bat_level > 90) {
-                rgb_matrix_set_color(ESCAPE_INDEX, RGB_ADJ_GREEN);
+                set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_ADJ_GREEN);
             } else if (bat_level > 50) {
-                rgb_matrix_set_color(ESCAPE_INDEX, RGB_ADJ_BLUE);
+                set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_ADJ_BLUE);
             } else if (bat_level > 10) {
-                rgb_matrix_set_color(ESCAPE_INDEX, RGB_ADJ_YELLOW);
+                set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_ADJ_YELLOW);
             } else if (bat_level > 0) {
-                rgb_matrix_set_color(ESCAPE_INDEX, RGB_ADJ_RED);
+                set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_ADJ_RED);
             } else {
                 // Only show battery if its actually been set
-                rgb_matrix_set_color(ESCAPE_INDEX, RGB_OFF);
+                set_indicator_color(led_min, led_max, ESCAPE_INDEX, RGB_OFF);
             }
         }
 
-        // Show active connection
-        connection_indicators();
-    } else if (confinfo.devs != DEVS_USB && *md_getp_state() != MD_STATE_CONNECTED) {
-        // Always show wireless connection indicators when not connected
-        connection_indicators();
+        // Show active connection status
+        connection_indicators(led_min, led_max);
+    } else if (bridge75_devs_has_led(confinfo.devs) &&
+               (!bridge75_is_dev_connected() || bridge75_is_conn_confirm_active())) {
+        // Always show channel indicator when disconnected/pairing or during 1.5s connect confirm
+        connection_indicators(led_min, led_max);
     }
 
     return true;
 }
+
+#ifdef RGB_MATRIX_ENABLE
+static bool bridge75_has_active_indicators(uint8_t current_layer, bool caps_lock, bool dev_connected, bool confirm_active) {
+    if ((current_layer == 1) || (current_layer == 3)) {
+        return true;
+    }
+    if (bridge75_devs_has_led(confinfo.devs) && (!dev_connected || confirm_active)) {
+        return true;
+    }
+    if (caps_lock) {
+        return true;
+    }
+    return false;
+}
+
+static void bridge75_off_indicators_task(void) {
+    bool rgb_enabled = rgb_matrix_is_enabled();
+
+    // When RGB Matrix is enabled, QMK's rgb_matrix_task() owns rendering & indicators.
+    if (rgb_enabled) {
+        last_rgb_enabled       = true;
+        off_indicators_drawn   = false;
+        off_indicators_holdoff = 0;
+        return;
+    }
+
+    // On transition from enabled -> disabled, give rgb_matrix_task() time to
+    // complete its single RGB_MATRIX_NONE all-off flush.
+    if (last_rgb_enabled) {
+        last_rgb_enabled     = false;
+        off_indicators_drawn = false;
+        bridge75_arm_off_indicators_holdoff(OFF_INDICATORS_SETTLE_MS);
+        return;
+    }
+
+    // Never drive WS2812 data line while LED power rail is cut or MCU is suspended/sleeping.
+    if (usb_rgb_off || rgb_matrix_get_suspend_state() || lpwr_get_state() != LPWR_NORMAL) {
+        off_indicators_drawn = false;
+        return;
+    }
+
+    // Wait out settle window after RGB disable, boot, or LED power rail re-enable.
+    if (off_indicators_holdoff != 0) {
+        if (timer_elapsed32(off_indicators_holdoff) < off_indicators_holdoff_ms) {
+            return;
+        }
+        off_indicators_holdoff = 0;
+    }
+
+    // Respect RGB_MATRIX_TIMEOUT unless sleep_off is enabled.
+#if defined(RGB_MATRIX_TIMEOUT) && RGB_MATRIX_TIMEOUT > 0
+    bool timed_out = !confinfo.sleep_off && (last_input_activity_elapsed() > (uint32_t)RGB_MATRIX_TIMEOUT);
+#else
+    bool timed_out = false;
+#endif
+
+    uint8_t current_layer  = get_highest_layer(default_layer_state | layer_state);
+    bool    caps_lock      = host_keyboard_led_state().caps_lock;
+    uint8_t md_state       = *md_getp_state();
+    bool    dev_connected  = bridge75_is_dev_connected();
+    bool    confirm_active = bridge75_is_conn_confirm_active();
+    bool    want_show      = !timed_out && bridge75_has_active_indicators(current_layer, caps_lock, dev_connected, confirm_active);
+
+    if (!want_show) {
+        if (off_indicators_drawn) {
+            rgb_matrix_set_color_all(0, 0, 0);
+            rgb_matrix_update_pwm_buffers();
+            off_indicators_drawn = false;
+        }
+        return;
+    }
+
+    bool state_changed = !off_indicators_drawn ||
+                         (current_layer != off_last_layer) ||
+                         (caps_lock != off_last_caps) ||
+                         (md_state != off_last_md_state) ||
+                         (confinfo.devs != off_last_devs) ||
+                         (dev_connected != off_last_connected) ||
+                         (confirm_active != off_last_confirm);
+
+    if (!state_changed && timer_elapsed32(off_indicators_timer) < RGB_MATRIX_LED_FLUSH_LIMIT) {
+        return;
+    }
+
+    rgb_matrix_set_color_all(0, 0, 0);
+    rgb_matrix_indicators_kb();
+    rgb_matrix_indicators_advanced_kb(0, RGB_MATRIX_LED_COUNT);
+    rgb_matrix_update_pwm_buffers();
+
+    off_indicators_drawn = true;
+    off_indicators_timer = timer_read32();
+    off_last_layer       = current_layer;
+    off_last_caps        = caps_lock;
+    off_last_md_state    = md_state;
+    off_last_devs        = confinfo.devs;
+    off_last_connected   = dev_connected;
+    off_last_confirm     = confirm_active;
+}
+#endif
 
 // Exprimental change to fix duplicate and hung key presses on wireless
 void wireless_send_nkro(report_nkro_t *report) {
